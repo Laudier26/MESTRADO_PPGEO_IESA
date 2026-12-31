@@ -1,0 +1,558 @@
+
+// ============================================================================
+// ÍNDICES ESPECTRAIS — NDVI, SAVI E BSI (1985–2018)
+// Área de estudo: Cerrado
+// Autor: Laudier Lopes
+//
+// PRODUTOS FINAIS:
+//
+// 1. NDVI_TENDENCIA_CHUVOSA_1985_2018
+//    Coeficiente angular da regressão linear do NDVI anual
+//    durante a estação chuvosa (outubro a março).
+//
+// 2. SAVI_MEDIANA_SECA_1985_2018
+//    Mediana das medianas anuais do SAVI na estação seca
+//    (junho a setembro).
+//
+// 3. BSI_MEDIANA_SECA_1985_2018
+//    Mediana das medianas anuais do BSI na estação seca
+//    (junho a setembro).
+//
+// LANDSAT: Collection 2 - Level 2
+// RESOLUÇÃO ESPACIAL: 30 metros
+// COBERTURA DE NUVENS: < 30%
+// SAVI: L = 0.5
+//
+// ============================================================================
+
+
+// ============================================================================
+// 1. ÁREA DE ESTUDO
+// ============================================================================
+
+var aoi = ee.FeatureCollection(
+  'projects/ee-laudierlopes2/assets/ROI'
+);
+
+Map.centerObject(aoi, 10);
+
+
+// ============================================================================
+// 2. PARÂMETROS
+// ============================================================================
+
+var anoInicial = 1985;
+var anoFinal = 2018;
+
+var mesInicialSeca = 6;
+var mesFinalSeca = 9;
+
+var SAVI_L = 0.5;
+
+var limiteNuvens = 30;
+
+
+// ============================================================================
+// 3. FATORES DE ESCALA — LANDSAT COLLECTION 2
+// ============================================================================
+
+function applyScaleFactors(image) {
+
+  var optical = image.select('SR_B.*')
+    .multiply(0.0000275)
+    .add(-0.2);
+
+  return image.addBands(optical, null, true);
+
+}
+
+
+// ============================================================================
+// 4. MÁSCARA DE NUVENS
+// ============================================================================
+
+// Landsat 5 e 7
+
+function maskCloudsL57(image) {
+
+  var qa = image.select('QA_PIXEL');
+
+  var mask = qa.bitwiseAnd(1 << 0).eq(0)
+    .and(qa.bitwiseAnd(1 << 1).eq(0))
+    .and(qa.bitwiseAnd(1 << 3).eq(0))
+    .and(qa.bitwiseAnd(1 << 4).eq(0))
+    .and(qa.bitwiseAnd(1 << 5).eq(0));
+
+  return image.updateMask(mask);
+
+}
+
+
+// Landsat 8
+
+function maskCloudsL8(image) {
+
+  var qa = image.select('QA_PIXEL');
+
+  var mask = qa.bitwiseAnd(1 << 0).eq(0)
+    .and(qa.bitwiseAnd(1 << 1).eq(0))
+    .and(qa.bitwiseAnd(1 << 2).eq(0))
+    .and(qa.bitwiseAnd(1 << 3).eq(0))
+    .and(qa.bitwiseAnd(1 << 4).eq(0))
+    .and(qa.bitwiseAnd(1 << 5).eq(0));
+
+  return image.updateMask(mask);
+
+}
+
+
+// ============================================================================
+// 5. CÁLCULO DOS ÍNDICES ESPECTRAIS
+// ============================================================================
+
+// ---------------------------------------------------------------------------
+// LANDSAT 5 E 7
+// ---------------------------------------------------------------------------
+
+function calculateIndicesL57(image) {
+
+  var blue = image.select('SR_B1');
+  var red = image.select('SR_B3');
+  var nir = image.select('SR_B4');
+  var swir1 = image.select('SR_B5');
+
+
+  // NDVI
+
+  var ndvi = image.expression(
+    '(NIR - RED) / (NIR + RED)', {
+      'NIR': nir,
+      'RED': red
+    }
+  ).rename('NDVI');
+
+
+  // SAVI
+
+  var savi = image.expression(
+    '((NIR - RED) / (NIR + RED + L)) * (1 + L)', {
+      'NIR': nir,
+      'RED': red,
+      'L': SAVI_L
+    }
+  ).rename('SAVI');
+
+
+  // BSI
+
+  var bsi = image.expression(
+    '((SWIR1 + RED) - (NIR + BLUE)) / ' +
+    '((SWIR1 + RED) + (NIR + BLUE))', {
+      'SWIR1': swir1,
+      'RED': red,
+      'NIR': nir,
+      'BLUE': blue
+    }
+  ).rename('BSI');
+
+
+  return image.addBands([ndvi, savi, bsi]);
+
+}
+
+
+// ---------------------------------------------------------------------------
+// LANDSAT 8
+// ---------------------------------------------------------------------------
+
+function calculateIndicesL8(image) {
+
+  var blue = image.select('SR_B2');
+  var red = image.select('SR_B4');
+  var nir = image.select('SR_B5');
+  var swir1 = image.select('SR_B6');
+
+
+  // NDVI
+
+  var ndvi = image.expression(
+    '(NIR - RED) / (NIR + RED)', {
+      'NIR': nir,
+      'RED': red
+    }
+  ).rename('NDVI');
+
+
+  // SAVI
+
+  var savi = image.expression(
+    '((NIR - RED) / (NIR + RED + L)) * (1 + L)', {
+      'NIR': nir,
+      'RED': red,
+      'L': SAVI_L
+    }
+  ).rename('SAVI');
+
+
+  // BSI
+
+  var bsi = image.expression(
+    '((SWIR1 + RED) - (NIR + BLUE)) / ' +
+    '((SWIR1 + RED) + (NIR + BLUE))', {
+      'SWIR1': swir1,
+      'RED': red,
+      'NIR': nir,
+      'BLUE': blue
+    }
+  ).rename('BSI');
+
+
+  return image.addBands([ndvi, savi, bsi]);
+
+}
+
+
+// ============================================================================
+// 6. FUNÇÃO PARA OBTER IMAGENS LANDSAT
+// ============================================================================
+
+function getLandsatCollection(inicio, fim) {
+
+  // LANDSAT 5
+
+  var l5 = ee.ImageCollection(
+    'LANDSAT/LT05/C02/T1_L2'
+  )
+  .filterDate(inicio, fim)
+  .filterBounds(aoi)
+  .filter(ee.Filter.lt('CLOUD_COVER', limiteNuvens))
+  .map(applyScaleFactors)
+  .map(maskCloudsL57)
+  .map(calculateIndicesL57);
+
+
+  // LANDSAT 7
+
+  var l7 = ee.ImageCollection(
+    'LANDSAT/LE07/C02/T1_L2'
+  )
+  .filterDate(inicio, fim)
+  .filterBounds(aoi)
+  .filter(ee.Filter.lt('CLOUD_COVER', limiteNuvens))
+  .map(applyScaleFactors)
+  .map(maskCloudsL57)
+  .map(calculateIndicesL57);
+
+
+  // LANDSAT 8
+
+  var l8 = ee.ImageCollection(
+    'LANDSAT/LC08/C02/T1_L2'
+  )
+  .filterDate(inicio, fim)
+  .filterBounds(aoi)
+  .filter(ee.Filter.lt('CLOUD_COVER', limiteNuvens))
+  .map(applyScaleFactors)
+  .map(maskCloudsL8)
+  .map(calculateIndicesL8);
+
+
+  return l5.merge(l7).merge(l8);
+
+}
+
+
+// ============================================================================
+// 7. COMPOSIÇÕES ANUAIS — ESTAÇÃO CHUVOSA
+// ============================================================================
+
+// Estação chuvosa:
+// Outubro do ano anterior até março do ano de referência.
+//
+// Exemplo:
+// Ano 1985 = outubro/1984 até março/1985.
+
+var anos = ee.List.sequence(anoInicial, anoFinal);
+
+
+var ndviAnualChuvoso = ee.ImageCollection(
+
+  anos.map(function(ano) {
+
+    ano = ee.Number(ano);
+
+    var inicio = ee.Date.fromYMD(
+      ano.subtract(1), 10, 1
+    );
+
+    var fim = ee.Date.fromYMD(
+      ano, 4, 1
+    );
+
+
+    var colecao = getLandsatCollection(
+      inicio, fim
+    );
+
+
+    // Mediana anual do NDVI
+
+    var ndvi = ee.Image(ee.Algorithms.If(
+
+      colecao.size().gt(0),
+
+      colecao.select('NDVI').median(),
+
+      ee.Image.constant(0).rename('NDVI').updateMask(
+        ee.Image.constant(0)
+      )
+
+    ));
+
+
+    // Banda temporal
+
+    var year = ee.Image.constant(ano)
+      .rename('year')
+      .toFloat()
+      .updateMask(ndvi.mask());
+
+
+    return ndvi
+      .toFloat()
+      .addBands(year)
+      .set('year', ano);
+
+  })
+
+);
+
+
+// ============================================================================
+// 8. COMPOSIÇÕES ANUAIS — ESTAÇÃO SECA
+// ============================================================================
+
+// Estação seca: junho a setembro.
+
+var indicesAnuaisSecos = ee.ImageCollection(
+
+  anos.map(function(ano) {
+
+    ano = ee.Number(ano);
+
+    var inicio = ee.Date.fromYMD(
+      ano, mesInicialSeca, 1
+    );
+
+    // Outubro é usado como limite exclusivo.
+    var fim = ee.Date.fromYMD(
+      ano, 10, 1
+    );
+
+
+    var colecao = getLandsatCollection(
+      inicio, fim
+    );
+
+
+    // Mediana anual dos três índices
+
+    var indices = ee.Image(ee.Algorithms.If(
+
+      colecao.size().gt(0),
+
+      colecao.select(['NDVI', 'SAVI', 'BSI']).median(),
+
+      ee.Image.constant([0, 0, 0])
+        .rename(['NDVI', 'SAVI', 'BSI'])
+        .updateMask(ee.Image.constant(0))
+
+    ));
+
+
+    return indices
+      .toFloat()
+      .set('year', ano);
+
+  })
+
+);
+
+
+// ============================================================================
+// 9. TENDÊNCIA TEMPORAL DO NDVI — ESTAÇÃO CHUVOSA
+// ============================================================================
+
+// Regressão linear pixel a pixel.
+
+var regressaoNDVI = ndviAnualChuvoso
+  .select(['year', 'NDVI'])
+  .reduce(ee.Reducer.linearFit());
+
+
+var ndviTendencia = regressaoNDVI
+  .select('scale')
+  .rename('NDVI_TENDENCIA');
+
+
+// ============================================================================
+// 10. MEDIANA TEMPORAL — SAVI E BSI
+// ============================================================================
+
+// Mediana das composições anuais da estação seca.
+//
+// Cada ano contribui com uma composição anual,
+// evitando que anos com mais imagens tenham maior peso.
+
+var medianasSecas = indicesAnuaisSecos
+  .select(['SAVI', 'BSI'])
+  .median();
+
+
+var saviMediana = medianasSecas
+  .select('SAVI')
+  .rename('SAVI_MEDIANA');
+
+
+var bsiMediana = medianasSecas
+  .select('BSI')
+  .rename('BSI_MEDIANA');
+
+
+// ============================================================================
+// 11. VISUALIZAÇÃO
+// ============================================================================
+
+
+// NDVI — tendência
+
+var visNDVI = {
+  min: -0.005,
+  max: 0.005,
+  palette: [
+    '8B0000',
+    'FFFFFF',
+    '006400'
+  ]
+};
+
+
+// SAVI
+
+var visSAVI = {
+  min: 0,
+  max: 0.6,
+  palette: [
+    '8B0000',
+    'F4A460',
+    'FFFFCC',
+    '006400'
+  ]
+};
+
+
+// BSI
+
+var visBSI = {
+  min: -0.3,
+  max: 0.3,
+  palette: [
+    '006400',
+    'FFFFFF',
+    '8B4513'
+  ]
+};
+
+
+Map.addLayer(
+  ndviTendencia.clip(aoi),
+  visNDVI,
+  'NDVI - Tendência estação chuvosa'
+);
+
+
+Map.addLayer(
+  saviMediana.clip(aoi),
+  visSAVI,
+  'SAVI - Mediana estação seca'
+);
+
+
+Map.addLayer(
+  bsiMediana.clip(aoi),
+  visBSI,
+  'BSI - Mediana estação seca'
+);
+
+
+// ============================================================================
+// 12. EXPORTAÇÃO PARA GOOGLE DRIVE
+// ============================================================================
+
+
+// NDVI
+
+Export.image.toDrive({
+
+  image: ndviTendencia.clip(aoi),
+
+  description: 'NDVI_TENDENCIA_CHUVOSA_1985_2018',
+
+  folder: 'GoogleEarthEngine',
+
+  fileNamePrefix: 'NDVI_TENDENCIA_CHUVOSA_1985_2018',
+
+  region: aoi.geometry(),
+
+  scale: 30,
+
+  maxPixels: 1e13
+
+});
+
+
+// SAVI
+
+Export.image.toDrive({
+
+  image: saviMediana.clip(aoi),
+
+  description: 'SAVI_MEDIANA_SECA_1985_2018',
+
+  folder: 'GoogleEarthEngine',
+
+  fileNamePrefix: 'SAVI_MEDIANA_SECA_1985_2018',
+
+  region: aoi.geometry(),
+
+  scale: 30,
+
+  maxPixels: 1e13
+
+});
+
+
+// BSI
+
+Export.image.toDrive({
+
+  image: bsiMediana.clip(aoi),
+
+  description: 'BSI_MEDIANA_SECA_1985_2018',
+
+  folder: 'GoogleEarthEngine',
+
+  fileNamePrefix: 'BSI_MEDIANA_SECA_1985_2018',
+
+  region: aoi.geometry(),
+
+  scale: 30,
+
+  maxPixels: 1e13
+
+});
+
+
+// ============================================================================
+// FIM
+// ============================================================================
